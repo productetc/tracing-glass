@@ -206,7 +206,7 @@ const BLUE = getComputedStyle(document.documentElement).getPropertyValue('--blue
 
 let W = 1, H = 1, dpr = 1;
 const S = { corners: null, sheetW: 3, sheetH: 4, cx: .5, cy: .5, scale: 1, rot: 0, flip: false, look: 0, invert: false,
-            opacity: .5, fx: { sx: 0, sy: 0, bulge: 0, twirl: 0, wave: 0 }, brush: .18, pinned: false, dotSide: 'left', camLabel: '' };
+            opacity: .5, fx: { sx: 0, sy: 0, bulge: 0, twirl: 0, wave: 0 }, brush: .18, pinned: false, dotSide: 'left', camLabel: '', camId: '' };
 let D = new Float32Array(NV * 2);            // hand-made warp, per mesh point, in photo units
 const L = new Float32Array(NV * 2);          // warped photo coordinates
 const P = new Float32Array(NV * 3);          // screen position (x, y, w)
@@ -478,13 +478,11 @@ async function startCam(deviceId){
     stream = st; cam.srcObject = st; await cam.play().catch(() => {});
     const tr = st.getVideoTracks()[0]; camOn = true; camId = tr.getSettings && tr.getSettings().deviceId || deviceId || null;
     tr.addEventListener('ended', () => { if (stream === st && document.visibilityState === 'visible') startCam(camId); });
-    const devs = await cams();
-    if (!deviceId) {   // first start: go to the lens chosen last time, else the plain main lens (never a combination camera that swaps lenses by itself)
-      const fixed = lenses(devs), ok = d => !fixed.length || fixed.some(l => l.d === d), saved = S.camLabel && devs.find(d => d.label === S.camLabel && ok(d));
-      const pick = saved || (fixed.length && !fixed.some(l => l.d.deviceId === camId) ? (fixed.find(l => l.name === 'Main') || fixed[0]).d : null);
-      if (pick && pick.deviceId !== camId) return startCam(pick.deviceId); }
-    drawCams(devs);
-  } catch (e) { if (my !== camSeq) return; if (deviceId) { S.camLabel = ''; return startCam(); } camOn = false; camFail(e && e.name || 'Error'); drawCams([]); }
+    /* One camera request per start, never a second one to change lens by itself: each extra request can bring the browser's permission prompt back. */
+    drawCams(await cams());
+  } catch (e) { if (my !== camSeq) return; const n = e && e.name || 'Error';
+    if (deviceId && n !== 'NotAllowedError' && n !== 'SecurityError') { S.camId = ''; S.camLabel = ''; saveSoon(); return startCam(); }   // the remembered lens is gone: fall back to the default camera
+    camOn = false; camFail(n); drawCams([]); }
 }
 async function cams(){ try { return (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput'); } catch { return []; } }
 /* iPhones list each real back lens plus combination cameras (Dual, Dual Wide, Triple) that swap lenses by themselves. Offer only the three real ones. */
@@ -496,10 +494,10 @@ function drawCams(devs){
   box.className = fixed.length ? 'seg' : 'row';
   list.forEach(({ d, name }) => { const b = document.createElement('button'); b.className = 'btn'; b.textContent = name;
     b.setAttribute('aria-pressed', String(d.deviceId === camId));
-    b.onclick = () => { S.camLabel = d.label || ''; saveSoon(); startCam(d.deviceId); }; box.append(b); });
+    b.onclick = () => { S.camLabel = d.label || ''; S.camId = d.deviceId || ''; saveSoon(); startCam(d.deviceId); }; box.append(b); });
   $('camHint').textContent = !tr ? 'The camera is not on, so there are no lenses to choose from.'
     : list.length < 2 ? 'This browser only offers one camera on this device.'
-    : 'After changing lens or zoom, pin the corners again. To zoom without re-pinning, lock and pinch.';
+    : (fixed.length && !fixed.some(l => l.d.deviceId === camId) ? 'The phone is choosing the lens by itself. Tap Main to hold one lens steady. ' : '') + 'After changing lens or zoom, pin the corners again. To zoom without re-pinning, lock and pinch.';
   const caps = tr && tr.getCapabilities ? tr.getCapabilities() : {}, row = $('camZoomRow'), r = $('rCamZoom');
   if (caps.zoom && caps.zoom.max > caps.zoom.min) { r.min = caps.zoom.min; r.max = Math.min(caps.zoom.max, 10); r.step = caps.zoom.step || 0.1;
     r.value = tr.getSettings().zoom || caps.zoom.min; $('camZoomVal').textContent = (+r.value).toFixed(1) + '×'; row.hidden = false; } else row.hidden = true;
@@ -648,7 +646,7 @@ document.querySelectorAll('[data-fx]').forEach(i => { i.addEventListener('pointe
 $('bUndo').onclick = () => { const u = undo.pop(); if (!u) return toast('Nothing to undo'); D = u.D; Object.assign(S.fx, u.fx); syncInputs(); touch(); };
 $('bResetWarp').onclick = () => { pushUndo(); D.fill(0); for (const k in S.fx) S.fx[k] = 0; syncInputs(); touch(); };
 $('bLock').onclick = () => { locked = true; pts.clear(); grab = null; chrome(); wake(); toast('Locked. Tap the round button to unlock.'); };
-$('bRetry').onclick = () => startCam();
+$('bRetry').onclick = () => startCam(S.camId || undefined);
 $('bHide').onclick = () => { $('notice').hidden = true; };
 
 function drawPresets(){
@@ -683,7 +681,7 @@ presets = Array.isArray(ls.get('tg.presets')) ? ls.get('tg.presets') : []; drawP
     } else { setImage(c, true); restored = true; } } catch {} }
   if (!restored) setImage(sample(), true);
   syncInputs(); setMode('place'); setTool('push'); requestAnimationFrame(frame);
-  startCam();
+  startCam(S.camId || undefined);   // straight to the lens picked last time, in a single request
 })();
 })();
 </script>
